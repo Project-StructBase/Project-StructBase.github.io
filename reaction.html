@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Beam Reaction Calculator</title>
+<meta name="claude:search" content="A build-your-own beam calculator for structural analysis. Place any number of pins, rollers, fixed supports, internal hinges and loads on a beam, drag them, and read the support reactions. Segments can sit at any angle and branch from one another, forming bent beams, T shapes and tree-like frames. Handles determinate and indeterminate cases.">
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--ink:#17202b;--muted:#5f6b7a;--line:#d8dde4;--accent:#1f6feb;--load:#c2410c;--react:#15803d;--mom:#7c3aed}
+@media (prefers-color-scheme:dark){:root{--bg:#11151a;--card:#1a2028;--ink:#e8edf3;--muted:#9aa6b5;--line:#2e3742;--accent:#6aa7ff;--load:#fb8c5a;--react:#4ade80;--mom:#b794f6}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:1280px;margin:0 auto;padding:20px 14px 48px}
+h1{margin:0;font-size:26px}h2{font-size:16px;margin:0 0 10px}
+p{color:var(--muted);margin:4px 0 12px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+label{display:flex;flex-direction:column;font-size:12px;color:var(--muted);gap:3px;flex:1 1 100px;min-width:0}
+input,select,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:7px 9px}
+input,select{width:100%}button{cursor:pointer}button:hover{border-color:var(--accent)}
+button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:var(--card)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
+.item{border-top:1px solid var(--line);padding:8px 0}
+.item strong{flex:0 0 130px;font-size:13px;align-self:center}
+.item.sel{box-shadow:inset 3px 0 var(--accent);padding-left:8px}
+#canvas{width:100%;display:block;touch-action:none;margin-top:10px;border:1px dashed var(--line);border-radius:8px}
+#canvas text{fill:var(--ink);font-size:12px;user-select:none}
+[data-id]{cursor:grab}
+#results{display:flex;flex-wrap:wrap;gap:10px}
+.stat{flex:1 1 150px;border:1px solid var(--line);border-radius:8px;padding:10px}
+.stat b{display:block;font-size:21px;color:var(--react)}
+.stat span{color:var(--muted);font-size:12px}
+#steps{font-family:ui-monospace,monospace;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+#err{color:var(--load);font-weight:600}
+/* side panel on the left when there is room; below the results on phones */
+@media (min-width:720px){
+.layout{display:flex;flex-direction:row-reverse;gap:14px;align-items:flex-start}
+.work{flex:1;min-width:0}
+aside{flex:0 0 clamp(250px,30%,340px);position:sticky;top:8px;max-height:calc(100vh - 16px);overflow-y:auto}
+aside .item strong{flex:1 0 100%}
+aside label{flex:1 1 90px}
+}
+/* no up/down stepper in number boxes */
+input[type=number]{appearance:textfield;-moz-appearance:textfield}
+input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+#items h3{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:14px 0 6px}
+.group{gap:4px;align-items:center;background:var(--bg);border-radius:8px;padding:2px 4px 4px}
+.group span{flex:1 0 100%;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding-left:2px}
+.group button{font-size:13px;padding:4px 8px}
+/* all three groups stay on one line; very narrow screens swipe sideways */
+#tools{flex-wrap:nowrap;gap:6px;overflow-x:auto}
+#tools .group{flex:0 0 auto;flex-wrap:nowrap;display:grid;grid-auto-flow:column;gap:3px}
+#tools .group span{grid-row:1;grid-column:1/-1}
+#tools .group button{grid-row:2;font-size:12px;padding:4px 6px;white-space:nowrap}
+</style>
+</head>
+<body>
+<main>
+<h1>Beam Reaction Calculator</h1>
+<p>Design your own beam. Choose a tool, tap the beam to place it, then drag it or type exact values in the segment and part lists.</p>
+
+<div class="layout">
+<div class="work">
+<section>
+<div class="row" id="tools" role="toolbar" aria-label="Add to beam"></div>
+<svg id="canvas" role="img" aria-label="Your beam"></svg>
+<div class="row" style="margin-top:10px">
+<button type="button" id="undo">Undo</button>
+<button type="button" id="clear">Clear supports and loads</button>
+</div>
+<p id="err" role="alert"></p>
+</section>
+
+<section id="out"><h2>Reactions</h2><p id="kind"></p><div id="results"></div></section>
+<section id="work"><h2>Equilibrium check</h2><pre id="steps"></pre></section>
+</div>
+<aside aria-label="Segments and parts">
+<section>
+<h2>Segments <small style="color:var(--muted);font-weight:400">(0° right, 90° up, -90° down, 180° left)</small></h2>
+<div id="segs"></div>
+<button type="button" id="addseg">+ Add segment</button>
+</section>
+<section><h2>Parts of your beam</h2><div id="items"></div></section>
+</aside>
+</div>
+</main>
+
+<script id="solver">
+// Stiffness method on a tree of straight segments. x/y right and up, anticlockwise positive inside.
+// A segment is {L, angle, from, at}: it starts on segment `from` at distance `at` (segment 0 starts at the origin).
+// Every support, hinge and load has a segment index `seg` and a distance `x` along it.
+const SUPPORT=['pin','roller','fixed'];
+const EA=1e4; // axially stiff compared with bending
+function gauss(A,b){
+  const n=b.length,d=A.map((r,i)=>Math.sqrt(Math.abs(r[i])));
+  // constraint rows have a zero diagonal, so scale them by their largest entry
+  A.forEach((r,i)=>{if(!d[i])d[i]=Math.max(...r.map((v,j)=>d[j]?Math.abs(v)/d[j]:0))||1});
+  const M=A.map((r,i)=>[...r.map((v,j)=>v/d[i]/d[j]),b[i]/d[i]]);
+  for(let c=0;c<n;c++){
+    let p=c;for(let r=c+1;r<n;r++)if(Math.abs(M[r][c])>Math.abs(M[p][c]))p=r;
+    if(Math.abs(M[p][c])<1e-11)return null;
+    [M[c],M[p]]=[M[p],M[c]];
+    for(let r=c+1;r<n;r++){const f=M[r][c]/M[c][c];if(f)for(let k=c;k<=n;k++)M[r][k]-=f*M[c][k];}
+  }
+  const x=Array(n).fill(0);
+  for(let r=n-1;r>=0;r--){let s=M[r][n];for(let k=r+1;k<n;k++)s-=M[r][k]*x[k];x[r]=s/M[r][r];}
+  return x.map((v,i)=>v/d[i]);
+}
+function shape(segs){
+  const parts=[];
+  segs.forEach((g,i)=>{
+    const c=Math.cos(g.angle*Math.PI/180),s=Math.sin(g.angle*Math.PI/180);
+    let X=0,Y=0;
+    if(i){const p=parts[g.from];X=p.X+g.at*p.c;Y=p.Y+g.at*p.s;}
+    parts.push({X,Y,c,s,L:g.L});
+  });
+  const pos=(k,x)=>[parts[k].X+x*parts[k].c,parts[k].Y+x*parts[k].s];
+  return {parts,pos};
+}
+// Loads as point forces (down +, right +) and couples (clockwise +); distributed loads by exact Gauss points
+function lumps(l,from=0,to=Infinity){
+  const rad=(l.angle??90)*Math.PI/180;
+  if(l.kind==='point')return [{x:l.x,fy:l.P*Math.sin(rad),fx:l.P*Math.cos(rad),m:0}];
+  if(l.kind==='moment')return [{x:l.x,fy:0,fx:0,m:l.M}];
+  const a=Math.max(l.x,from),b=Math.min(l.x2,to);if(b<=a)return [];
+  const mid=(a+b)/2,h=(b-a)/2,g=Math.sqrt(.6);
+  return [[-g,5/9],[0,8/9],[g,5/9]].map(([t,w])=>{const x=mid+h*t,f=w*h*(l.w1+(l.w2-l.w1)*(x-l.x)/(l.x2-l.x));
+    return {x,fy:f*Math.sin(rad),fx:f*Math.cos(rad),m:0}});
+}
+function analyse(segs,items){
+  const sh=shape(segs);
+  const sup=items.filter(i=>SUPPORT.includes(i.kind));
+  const hinges=items.filter(i=>i.kind==='hinge');
+  const loads=items.filter(i=>!SUPPORT.includes(i.kind)&&i.kind!=='hinge');
+  if(!sup.length)throw 'Add at least one support.';
+  // nodes: the points where elements must begin and end on each segment
+  let count=0;const lists=[];
+  const same=(a,b)=>Math.abs(a-b)<1e-6;
+  segs.forEach((g,k)=>{
+    const xs=[0,g.L];
+    segs.forEach((q,j)=>{if(j&&q.from===k)xs.push(q.at)});
+    for(const p of [...sup,...hinges])if(p.seg===k)xs.push(p.x);
+    xs.sort((a,b)=>a-b);
+    const list=[];
+    for(const x of xs){
+      if(list.length&&same(x,list[list.length-1].x))continue;
+      if(list.length&&x-list[list.length-1].x<.0499)throw 'Keep supports, hinges, joints and ends at least 0.05 m apart (or exactly together).';
+      let id;
+      if(k&&same(x,0))id=lists[g.from].find(n=>same(n.x,g.at)).id;else id=count++;
+      list.push({x,id});
+    }
+    lists.push(list);
+  });
+  const node=p=>lists[p.seg].find(n=>same(n.x,p.x)).id;
+  if(new Set(sup.map(node)).size<sup.length)throw 'Two supports are at the same point.';
+  if(new Set(hinges.map(node)).size<hinges.length)throw 'Two hinges are at the same point.';
+  const els=[];
+  lists.forEach((list,k)=>{for(let e=0;e<list.length-1;e++)els.push({k,x0:list[e].x,x1:list[e+1].x,a:list[e].id,b:list[e+1].id})});
+  let n=0;const dof=Array.from({length:count},()=>({u:n++,v:n++,t:n++}));
+  for(const el of els){el.ta=dof[el.a].t;el.tb=dof[el.b].t;}
+  for(const h of hinges){
+    const id=node(h);
+    if(els.filter(e=>e.a===id||e.b===id).length<2)throw 'A hinge must join two pieces, so it cannot be at a free end.';
+    if(sup.some(s=>s.kind==='fixed'&&node(s)===id))throw 'A hinge cannot sit exactly on a fixed support.';
+    if(loads.some(l=>l.kind==='moment'&&lists[l.seg].some(q=>q.id===id&&same(q.x,l.x))))throw 'Place the moment just beside the hinge, not on it.';
+    // the hinge frees the piece of its own segment that lies beyond it (or ends on it)
+    const after=els.find(e=>e.k===h.seg&&same(e.x0,h.x));
+    if(after){after.ta=n++;h.el=after;h.end=0;}
+    else{const before=els.find(e=>e.k===h.seg&&same(e.x1,h.x));before.tb=n++;h.el=before;h.end=1;}
+  }
+  const K=Array.from({length:n},()=>Array(n).fill(0)),F=Array(n).fill(0);
+  const done=new Set();
+  for(const el of els){
+    const h=el.x1-el.x0,{c,s}=sh.parts[el.k],A=dof[el.a],B=dof[el.b];
+    const ix=[A.u,A.v,el.ta,B.u,B.v,el.tb];
+    const p=EA/h,q=12/h**3,r=6/h**2,m=4/h,o=2/h;
+    const k=[[p,0,0,-p,0,0],[0,q,r,0,-q,r],[0,r,m,0,-r,o],[-p,0,0,p,0,0],[0,-q,-r,0,q,-r],[0,r,o,0,-r,m]];
+    const T=Array.from({length:6},()=>Array(6).fill(0));
+    for(const j of [0,3]){T[j][j]=c;T[j][j+1]=s;T[j+1][j]=-s;T[j+1][j+1]=c;T[j+2][j+2]=1;}
+    for(let i=0;i<6;i++)for(let j=0;j<6;j++){let t=0;for(let y=0;y<6;y++)for(let z=0;z<6;z++)t+=T[y][i]*k[y][z]*T[z][j];K[ix[i]][ix[j]]+=t;}
+    const local=Array(6).fill(0);
+    loads.forEach((l,li)=>{
+      if(l.seg!==el.k)return;
+      // a concentrated load at a node is applied once only
+      if(l.kind!=='dist'){if(done.has(li)||l.x<el.x0-1e-6||l.x>el.x1+1e-6)return;done.add(li);}
+      for(const w of lumps(l,el.x0,el.x1)){
+        const t=(w.x-el.x0)/h,along=w.fx*c-w.fy*s,across=-w.fx*s-w.fy*c;
+        const N=[1-3*t*t+2*t**3,h*(t-2*t*t+t**3),3*t*t-2*t**3,h*(t**3-t*t)];
+        const dN=[(6*t*t-6*t)/h,1-4*t+3*t*t,(6*t-6*t*t)/h,3*t*t-2*t];
+        [along*(1-t),across*N[0]-w.m*dN[0],across*N[1]-w.m*dN[1],along*t,across*N[2]-w.m*dN[2],across*N[3]-w.m*dN[3]].forEach((v,i)=>local[i]+=v);
+      }
+    });
+    for(let i=0;i<6;i++)for(let y=0;y<6;y++)F[ix[i]]+=T[y][i]*local[y];
+    Object.assign(el,{ix,k,T,local});
+  }
+  // Each restraint is one unknown reaction component
+  const cons=[];
+  const hold=(id,what,i,g)=>{const d=dof[id],row=Array(n).fill(0);
+    if(what==='H')row[d.u]=1;else if(what==='V')row[d.v]=1;else if(what==='N'){row[d.u]=-g.s;row[d.v]=g.c;}else row[d.t]=1;
+    cons.push({row,what,sup:i});};
+  sup.forEach((p,i)=>{const id=node(p);
+    if(p.kind==='roller')hold(id,p.surface==='beam'?'N':'V',i,sh.parts[p.seg]);
+    else{hold(id,'H',i);hold(id,'V',i);if(p.kind==='fixed')hold(id,'M',i);}});
+  const solve=()=>{const m=cons.length;
+    const A=[...K.map((r,i)=>[...r,...cons.map(q=>q.row[i])]),...cons.map(q=>[...q.row,...Array(m).fill(0)])];
+    const z=gauss(A,[...F,...Array(m).fill(0)]);return z&&{d:z.slice(0,n),R:z.slice(n).map(v=>-v)};};
+  let z=solve(),spare=0;
+  const unstable='This structure is unstable: part of it can move freely. Add a support or move a hinge.';
+  if(!z){
+    // nothing holds it sideways: acceptable only if no sideways force results
+    hold(0,'H',-1);z=solve();spare=1;
+    if(!z)throw unstable;
+    if(Math.abs(z.R[z.R.length-1])>1e-6)throw 'Nothing resists the horizontal force. Add a pin or a fixed support.';
+  }
+  const reactions=sup.map(p=>({kind:p.kind,surface:p.surface,seg:p.seg,x:p.x,H:0,V:0,M:0,N:0}));
+  cons.forEach((q,j)=>{if(q.sup<0)return;const r=reactions[q.sup];r[q.what]=z.R[j];
+    if(q.what==='N'){const g=sh.parts[r.seg];r.V=z.R[j]*g.c;r.H=-z.R[j]*g.s;}});
+  reactions.forEach((r,i)=>r.name=String.fromCharCode(65+i%26));
+  let W=0,Fx=0,M0=0;
+  for(const l of loads)for(const q of lumps(l)){const [X,Y]=sh.pos(l.seg,q.x);W+=q.fy;Fx+=q.fx;M0+=X*q.fy+Y*q.fx+q.m;}
+  // forces passing through each hinge, from the end forces of the freed piece
+  const hf=hinges.filter(h=>!sup.some(p=>node(p)===node(h))).map(h=>{
+    const {ix,k,T,local}=h.el,d=T.map(r=>r.reduce((t,v,j)=>t+v*z.d[ix[j]],0));
+    const f=k.map((r,i)=>r.reduce((t,v,j)=>t+v*d[j],0)-local[i]);
+    return {seg:h.seg,x:h.x,N:f[h.end*3],V:f[h.end*3+1]};});
+  const degree=sup.reduce((t,p)=>t+(p.kind==='roller'?1:p.kind==='pin'?2:3),0)-3-hinges.length+spare;
+  return {reactions,W,Fx,M0,pos:sh.pos,hinges:hf,degree:Math.max(0,degree)};
+}
+</script>
+
+<script>
+const $=id=>document.getElementById(id);
+const TYPES={pin:['Pin',['x']],roller:['Roller',['x']],fixed:['Fixed support',['x']],hinge:['Hinge',['x']],
+ point:['Point load',['x','P','angle']],dist:['Distributed load',['x','x2','w1','w2','angle']],moment:['Moment',['x','M']]};
+const NAMES={x:'Distance along segment (m)',x2:'Ends at (m)',P:'Force (kN)',angle:'Angle (90° = down)',w1:'Start (kN/m)',w2:'End (kN/m)',M:'kN·m (clockwise +)'};
+const example=()=>({segs:[{L:10,angle:0}],items:[{id:1,kind:'pin',seg:0,x:0},{id:2,kind:'roller',seg:0,x:4},{id:3,kind:'hinge',seg:0,x:6},{id:4,kind:'roller',seg:0,x:10},{id:5,kind:'point',seg:0,x:2,P:20,angle:90},{id:6,kind:'dist',seg:0,x:4,x2:10,w1:6,w2:6,angle:90}],next:7});
+let state=example(),tool=null,sel=null,history=[],W=800;
+const fmt=v=>String(Math.abs(v)<5e-4?0:Math.round(v*1000)/1000);
+const round=x=>Math.round(x*1000)/1000;
+const snap=(k,x)=>Math.max(0,Math.min(state.segs[k].L,Math.round(x*10)/10));
+let G={};
+function geometry(){
+  W=$('canvas').clientWidth||800;
+  const sh=shape(state.segs),pts=sh.parts.flatMap((p,k)=>[sh.pos(k,0),sh.pos(k,p.L)]);
+  const xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]);
+  const lo=Math.min(...xs),dx=Math.max(...xs)-lo,top=Math.max(...ys),dy=top-Math.min(...ys);
+  const k=Math.min(dx>1e-9?(W-130)/dx:Infinity,dy>1e-9?240/dy:Infinity);
+  G={sh,k,ox:(W-k*dx)/2-k*lo,oy:100+k*top,height:200+k*dy};
+}
+const screen=([X,Y])=>[G.ox+X*G.k,G.oy-Y*G.k];
+const at=(k,x)=>screen(G.sh.pos(k,x));
+const remember=()=>{history.push(JSON.stringify(state));if(history.length>60)history.shift()};
+const save=()=>{try{localStorage.setItem('beam-design',JSON.stringify(state))}catch(e){}};
+const txt=(x,y,t,c)=>`<text x="${Math.max(34,Math.min(W-34,x))}" y="${y}" text-anchor="middle" style="fill:var(--${c||'ink'})">${t}</text>`;
+function arrow(x1,y1,x2,y2,c){
+  const a=Math.atan2(y2-y1,x2-x1),p=d=>`${x2-9*Math.cos(a+d)},${y2-9*Math.sin(a+d)}`;
+  return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="var(--${c})" stroke-width="2"/><polygon points="${x2},${y2} ${p(.45)} ${p(-.45)}" fill="var(--${c})"/>`;
+}
+function curl(x,Y,cw,c){
+  const d=cw?1:-1;
+  return `<path d="M${x-18},${Y} A18,18 0 1 1 ${x+18},${Y}" fill="none" stroke="var(--${c})" stroke-width="2"/>`+arrow(x+17*d,Y-9,x+18*d,Y+3,c);
+}
+function draw(sol){
+  geometry();
+  let g='';
+  // X and Y axes through the start of segment 1, drawn behind the beam
+  const [ox,oy]=screen([0,0]),axis=(x1,y1,x2,y2)=>`<g opacity=".3">${arrow(x1,y1,x2,y2,'accent').replace('stroke-width="2"','stroke-width="1" stroke-dasharray="6 4"')}</g>`;
+  g+=axis(10,oy,W-14,oy)+axis(ox,G.height-10,ox,14)+txt(W-14,oy-9,'X','accent')+txt(ox+14,22,'Y','accent');
+  state.segs.forEach((q,k)=>{const [ax,ay]=at(k,0),[bx,by]=at(k,q.L);
+    g+=`<line x1="${ax}" y1="${ay}" x2="${bx}" y2="${by}" stroke="var(--muted)" stroke-width="10" stroke-linecap="round"/>`;});
+  state.segs.forEach((q,k)=>{const [x,y]=at(k,q.L*.3),p=G.sh.parts[k];
+    g+=txt(x+Math.abs(p.s)*34,y+Math.abs(p.c)*22+3,`${state.segs.length>1?'S'+(k+1)+' · ':''}${fmt(q.L)} m`,'muted');});
+  const wmax=Math.max(1e-9,...state.items.filter(i=>i.kind==='dist').flatMap(i=>[Math.abs(i.w1),Math.abs(i.w2)]));
+  const order={dist:0,fixed:1,pin:1,roller:1,hinge:2,point:3,moment:3};
+  for(const i of [...state.items].sort((a,b)=>order[a.kind]-order[b.kind])){
+    const [x,y]=at(i.seg,i.x),len=state.segs[i.seg].L,deg=state.segs[i.seg].angle;let s='';
+    if(i.kind==='pin'||i.kind==='roller'){
+      s=`<polygon points="${x},${y+5} ${x-11},${y+22} ${x+11},${y+22}" fill="var(--card)" stroke="var(--ink)" stroke-width="2"/>`;
+      if(i.kind==='roller'){s+=`<circle cx="${x-6}" cy="${y+26}" r="3.5" fill="var(--ink)"/><circle cx="${x+6}" cy="${y+26}" r="3.5" fill="var(--ink)"/>`;
+        if(i.surface==='beam')s=`<g transform="rotate(${-deg} ${x} ${y})">${s}</g>`;}
+    }else if(i.kind==='fixed'){
+      const l=i.x===0?x-12:i.x===len?x:x-6;
+      s=`<rect x="${l}" y="${y-28}" width="12" height="56" fill="var(--ink)" transform="rotate(${-deg} ${x} ${y})"/>`;
+    }else if(i.kind==='hinge')s=`<circle cx="${x}" cy="${y}" r="8" fill="var(--card)" stroke="var(--ink)" stroke-width="2.5"/>`;
+    else if(i.kind==='point'){
+      const r=i.angle*Math.PI/180,sg=i.P<0?-1:1,dx=Math.cos(r)*sg,dy=Math.sin(r)*sg,ey=y-dy*6;
+      s=arrow(x-dx*60,ey-dy*60,x,ey,'load')+txt(x-dx*72,ey-dy*72+4,fmt(Math.abs(i.P))+' kN','load');
+    }else if(i.kind==='moment')s=curl(x,y,i.M>=0,'mom')+txt(x,y-28,fmt(Math.abs(i.M))+' kN·m','mom');
+    else{
+      const r=(i.angle??90)*Math.PI/180,dx=Math.cos(r),dy=Math.sin(r);
+      const w=x=>i.w1+(i.w2-i.w1)*(x-i.x)/(i.x2-i.x);
+      // tail of the load arrow at position x
+      const tail=a=>{const [px,py]=at(i.seg,a),len=w(a)/wmax*42;return [px-dx*len,py-dy*len-(dy>=0?5:-5)];};
+      const marks=[i.x,i.x2],head=marks.map(a=>{const [px,py]=at(i.seg,a);return [px,py-5]}),tails=marks.map(tail);
+      s=`<polygon points="${[...tails,...head.reverse()].map(p=>p.join(',')).join(' ')}" fill="var(--load)" fill-opacity=".1" stroke="var(--load)"/>`;
+      const n=Math.max(1,Math.round((i.x2-i.x)*G.k/26));
+      for(let k=0;k<=n;k++){const a=i.x+(i.x2-i.x)*k/n,[px,py]=at(i.seg,a),t=tail(a);if(Math.abs(w(a))/wmax>.2)s+=arrow(t[0],t[1],px,py-(dy>=0?5:-5),'load');}
+      const m=tail((i.x+i.x2)/2);
+      s+=txt(m[0],m[1]-8,(i.w1===i.w2?fmt(i.w1):fmt(i.w1)+' → '+fmt(i.w2))+' kN/m','load');
+    }
+    // wide invisible target so parts are easy to grab
+    const hit=['pin','roller','hinge','fixed'].includes(i.kind)?`<rect x="${x-13}" y="${y-12}" width="26" height="44" fill="transparent"/>`:'';
+    g+=`<g data-id="${i.id}" ${sel===i.id?'style="filter:drop-shadow(0 0 4px var(--accent))"':''}>${s}${hit}</g>`;
+  }
+  if(sol)sol.reactions.forEach((r,n)=>{
+    const [x,y]=at(r.seg,r.x),up=r.V>=0,deg=state.segs[r.seg].angle,rad=deg*Math.PI/180;let label;
+    if(r.kind==='roller'&&r.surface==='beam'&&deg){
+      // single arrow square to the beam
+      const d=r.N>=0?1:-1,nx=-Math.sin(rad)*d,ny=-Math.cos(rad)*d,far=d>0?62:32,near=d>0?32:62;
+      if(Math.abs(r.N)>=5e-4)g+=arrow(x-nx*far,y-ny*far,x-nx*near,y-ny*near,'react');
+      label=`${r.name}: ${fmt(Math.abs(r.N))} kN ⟂`;
+    }else{
+      if(Math.abs(r.V)>=5e-4)g+=arrow(x,y+(up?62:32),x,y+(up?32:62),'react');
+      if(Math.abs(r.H)>=5e-4){const d=r.H>0?1:-1;g+=arrow(x-d*50,y,x-d*12,y,'react');}
+      label=`${r.name}: ${fmt(Math.abs(r.V))} kN ${Math.abs(r.V)<5e-4?'':up?'↑':'↓'}`+(Math.abs(r.H)>=5e-4?`, ${fmt(Math.abs(r.H))} ${r.H>0?'→':'←'}`:'');
+    }
+    g+=txt(Math.max(80,Math.min(W-80,x)),y+78+(n%2)*15,label,'react');
+  });
+  $('canvas').style.height=G.height+'px';
+  $('canvas').innerHTML=g;
+}
+function results(){
+  let sol=null;
+  try{
+    for(const q of state.segs)if(!(q.L>0&&q.L<=1000&&Math.abs(q.angle)<=360))throw 'Each segment needs a length above 0 and an angle.';
+    for(const [n,q] of state.segs.entries())if(n&&!(q.at>=0&&q.at<=state.segs[q.from].L))throw `Segment ${n+1} must start between 0 and ${fmt(state.segs[q.from].L)} m along segment ${q.from+1}.`;
+    const toEnd=(x,len)=>Math.abs(x-len)<.002?len:x;
+    for(const [n,q] of state.segs.entries())if(n)q.at=toEnd(q.at,state.segs[q.from].L);
+    for(const i of state.items){const end=state.segs[i.seg].L;i.x=toEnd(i.x,end);if(i.kind==='dist')i.x2=toEnd(i.x2,end);
+      for(const k of TYPES[i.kind][1])if(!Number.isFinite(i[k]))throw `Enter a number for every value (${TYPES[i.kind][0]}).`;
+      const len=state.segs[i.seg].L;
+      if(i.x<0||i.x>len||(i.kind==='dist'&&i.x2>len))throw `${TYPES[i.kind][0]} is beyond the end of segment ${i.seg+1} (${fmt(len)} m).`;
+      if(i.kind==='dist'&&i.x2<=i.x)throw 'A distributed load needs its end beyond its start.';
+    }
+    sol=analyse(state.segs,state.items);$('err').textContent='';
+  }catch(m){$('err').textContent=String(m)}
+  $('work').hidden=!sol;
+  if(!sol){$('kind').textContent='No reactions yet. '+$('err').textContent;$('results').innerHTML='';}
+  draw(sol);save();
+  if(!sol)return;
+  const unloaded=!state.items.some(i=>['point','dist','moment'].includes(i.kind));
+  $('kind').textContent=(unloaded?'No loads yet, so every reaction is zero. ':'')+(sol.degree>0?`Statically indeterminate to degree ${sol.degree}. Solved by the stiffness method, assuming the same EI along the whole beam.`:'Statically determinate.');
+  const dir=(v,p,n)=>Math.abs(v)<5e-4?'zero':v>0?p:n;
+  const icon=(dx,dy)=>`<svg viewBox="-12 -12 24 24" aria-hidden="true" style="width:24px;height:24px;display:inline-block;vertical-align:-5px;margin-right:6px"><path d="M-10 0H9M2 -7L9 0L2 7" fill="none" stroke="currentColor" stroke-width="3" transform="rotate(${-Math.atan2(dy,dx)*180/Math.PI})"/></svg>`;
+  const stat=(t,v,u,note,a='')=>`<div class="stat">${t}<b>${Math.abs(v)<5e-4?'':a}${fmt(Math.abs(v))} ${u}</b><span>${note}</span></div>`;
+  let h='';
+  for(const r of sol.reactions){
+    const t=`${r.name} · ${TYPES[r.kind][0]}, ${state.segs.length>1?'S'+(r.seg+1)+' at ':'at '}${fmt(r.x)} m`;
+    h+=stat(t,r.V,'kN','vertical, '+dir(r.V,'upward','downward'),icon(0,Math.sign(r.V)));
+    if(Math.abs(r.H)>=5e-4)h+=stat(t,r.H,'kN','horizontal, '+dir(r.H,'to the right','to the left'),icon(Math.sign(r.H),0));
+    if(r.surface==='beam'&&r.kind==='roller'&&Math.abs(r.H)>=5e-4)h+=stat(t,r.N,'kN','total, square to the beam',icon(r.H,r.V));
+    if(r.kind==='fixed')h+=stat(t,r.M,'kN·m','fixing moment, '+dir(r.M,'anticlockwise','clockwise'),r.M>0?'↺ ':'↻ ');
+  }
+  for(const q of sol.hinges){const t=`Hinge, ${state.segs.length>1?'S'+(q.seg+1)+' at ':'at '}${fmt(q.x)} m`;
+    h+=stat(t,q.V,'kN','shear passed through the hinge');
+    if(Math.abs(q.N)>=5e-4)h+=stat(t,q.N,'kN','axial force through the hinge');}
+  $('results').innerHTML=h;
+  const sumH=sol.reactions.reduce((t,r)=>t+r.H,0);
+  const sumV=sol.reactions.reduce((s,r)=>s+r.V,0);
+  const sumM=sol.reactions.reduce((t,r)=>{const [X,Y]=sol.pos(r.seg,r.x);return t+X*r.V-Y*r.H+r.M},0);
+  $('steps').textContent=`ΣFx = 0\n  Horizontal reactions = ${fmt(sumH)} kN (right +)\n  Horizontal loads = ${fmt(sol.Fx)} kN  ✓\n\nΣFy = 0\n  ${sol.reactions.map(r=>`V${r.name} (${fmt(r.V)})`).join(' + ')} = ${fmt(sumV)} kN\n  Total downward load = ${fmt(sol.W)} kN  ✓\n\nΣM about the start of segment 1\n  Anticlockwise from reactions = ${fmt(sumM)} kN·m\n  Clockwise from loads = ${fmt(sol.M0)} kN·m  ✓\n\nUpward and anticlockwise reactions are positive.`+(sol.hinges.length?'\nThe bending moment is zero at every hinge.':'');
+}
+// Direction of a load: an angle, or horizontal and vertical parts (right and up are positive)
+function direction(d,i){
+  const before=d.lastElementChild,add=html=>{const l=document.createElement('label');l.innerHTML=html;d.insertBefore(l,before);return l.lastElementChild};
+  const se=add('Direction as<select class="amode"><option value="angle">Angle</option><option value="xy">Horizontal and vertical</option></select>');
+  se.value=i.amode==='xy'?'xy':'angle';
+  se.onchange=()=>{remember();i.amode=se.value;delete i.run;delete i.rise;list();results()};
+  if(i.amode!=='xy')return;
+  const rad=i.angle*Math.PI/180,shown={run:i.run??round(Math.cos(rad)),rise:i.rise??round(-Math.sin(rad))};
+  for(const [k,t] of [['run','Horizontal (right +)'],['rise','Vertical (up +)']]){
+    const e=add(t+'<input type="number" step="any">');e.dataset.xy=k;e.value=Number.isFinite(shown[k])?shown[k]:'';
+    e.onfocus=()=>{remember();sel=i.id;results()};
+    e.oninput=()=>{shown[k]=e.value.trim()===''?NaN:+e.value;i.run=shown.run;i.rise=shown.rise;
+      // the two numbers give direction only; the size of the load stays as typed
+      if(Number.isFinite(i.run)&&Number.isFinite(i.rise)&&(i.run||i.rise)){i.angle=Math.atan2(-i.rise,i.run)*180/Math.PI;results()}};
+  }
+}
+const GROUPS=[['Supports',['pin','roller','fixed']],['Hinges',['hinge']],['Loads',['point','dist','moment']]];
+function list(){
+  $('items').innerHTML=state.items.length?'':'<p>Nothing yet. Choose a tool above and tap the beam.</p>';
+  let group='';
+  const rank=i=>GROUPS.findIndex(g=>g[1].includes(i.kind));
+  for(const i of [...state.items].sort((a,b)=>rank(a)-rank(b))){
+    if(group!==GROUPS[rank(i)][0]){group=GROUPS[rank(i)][0];const t=document.createElement('h3');t.textContent=group;$('items').append(t);}
+    const d=document.createElement('div');d.className='row item'+(sel===i.id?' sel':'');d.dataset.row=i.id;
+    d.innerHTML=`<strong>${TYPES[i.kind][0]}</strong>`+TYPES[i.kind][1].filter(k=>!(k==='angle'&&i.amode==='xy')).map(k=>`<label>${NAMES[k]}<input type="number" step="any" data-k="${k}"></label>`).join('')+'<button type="button">Remove</button>';
+    if(state.segs.length>1){
+      const lab=document.createElement('label');
+      lab.innerHTML='On segment<select>'+state.segs.map((q,n)=>`<option value="${n}">Segment ${n+1}</option>`).join('')+'</select>';
+      const se=lab.querySelector('select');se.value=i.seg;
+      se.onchange=()=>{remember();i.seg=+se.value;const len=state.segs[i.seg].L;
+        if(i.kind==='dist'){i.x=0;i.x2=len}else i.x=Math.min(i.x,len);list();results()};
+      d.insertBefore(lab,d.children[1]);
+    }
+    d.querySelectorAll('input[data-k]').forEach(e=>{const k=e.dataset.k;e.value=Number.isFinite(i[k])?round(i[k]):'';
+      e.onfocus=()=>{remember();sel=i.id;results()};
+      e.oninput=()=>{i[k]=e.value.trim()===''?NaN:+e.value;results()}});
+    d.querySelector('button').onclick=()=>{remember();state.items=state.items.filter(o=>o!==i);all()};
+    if(i.kind==='roller'){
+      const lab=document.createElement('label');
+      lab.innerHTML='Roller rests on<select><option value="ground">Flat ground (vertical force)</option><option value="beam">Surface parallel to beam</option></select>';
+      const se=lab.querySelector('select');se.value=i.surface||'ground';
+      se.onchange=()=>{remember();i.surface=se.value;results()};
+      d.insertBefore(lab,d.lastChild);
+    }
+    if(TYPES[i.kind][1].includes('angle'))direction(d,i);
+    $('items').append(d);
+  }
+}
+// Change a length; anything that sat at the far end stays at the far end
+function resize(n,L){
+  const old=state.segs[n].L,fit=x=>x===old?L:Math.min(x,L);
+  state.segs[n].L=L;
+  for(const q of state.segs)if(q.from===n)q.at=fit(q.at);
+  for(const i of state.items)if(i.seg===n){i.x=fit(i.x);if(i.kind==='dist'){i.x2=fit(i.x2);if(i.x>=i.x2)i.x=0;}}
+}
+function segments(){
+  $('segs').innerHTML='';
+  state.segs.forEach((g,n)=>{
+    const d=document.createElement('div');d.className='row item';
+    const rise=g.mode==='xy',box=(k,t)=>`<label>${t}<input type="number" step="any" data-k="${k}"></label>`;
+    d.innerHTML=`<strong>Segment ${n+1}</strong><label style="flex-basis:100%">Enter as<select class="mode"><option value="angle">Length and angle</option><option value="xy">Horizontal and vertical</option></select></label>`
+      +box('L','Length (m)')+(rise?box('run',g.full?'Horizontal (m)':'Slope: horizontal')+box('rise',g.full?'Vertical (m)':'Slope: vertical')+'<label style="flex:1 0 100%;flex-direction:row;align-items:center;gap:8px"><input type="checkbox" class="full" style="width:auto">Horizontal and vertical are the full size</label>':box('angle','Angle (°)'))
+      +(n?`<label>Starts on<select>${state.segs.slice(0,n).map((q,j)=>`<option value="${j}">Segment ${j+1}</option>`).join('')}</select></label><label>at distance (m)<input type="number" step="any" data-k="at"></label>`:'')
+      +'<button type="button">Remove</button>';
+    // horizontal and vertical give only the direction; the length is separate
+    const rad=g.angle*Math.PI/180,shown={run:g.run??round(g.L*Math.cos(rad)),rise:g.rise??round(g.L*Math.sin(rad))};
+    // ticked: horizontal and vertical set the length as well as the direction
+    const fit=()=>{
+      const L=Math.hypot(g.run,g.rise);
+      if(!(L>0&&L<=1000)){$('err').textContent='Horizontal and vertical must give a length above 0 and up to 1000 m.';return false}
+      g.angle=Math.atan2(g.rise,g.run)*180/Math.PI;resize(n,L);return true};
+    const tick=d.querySelector('.full');
+    if(tick){tick.checked=!!g.full;tick.onchange=()=>{remember();g.full=tick.checked;g.run=shown.run;g.rise=shown.rise;
+      const ok=!g.full||fit();if(!ok)g.full=false;segments();list();if(ok)results()};}
+    d.querySelectorAll('input[data-k]').forEach(e=>{const k=e.dataset.k,v=k in shown?shown[k]:g[k];
+      e.value=Number.isFinite(v)?round(v):'';e.onfocus=remember;
+      const typed=()=>e.value.trim()===''?NaN:+e.value;
+      if(g.full&&k==='L'){e.disabled=true;return}
+      if(g.full&&k in shown){e.onchange=()=>{shown[k]=typed();g.run=shown.run;g.rise=shown.rise;
+        if(!fit())return;
+        d.querySelector('[data-k=L]').value=round(g.L);list();results()};return}
+      // a length applies when you leave the box, so half-typed numbers do not move your parts
+      if(k==='L'){e.onchange=()=>{const L=typed();
+        if(!(L>0&&L<=1000)){$('err').textContent='A segment needs a length above 0 and up to 1000 m.';e.value=round(g.L);return}
+        resize(n,L);list();results()};return}
+      e.oninput=()=>{
+        if(k in shown){shown[k]=typed();g.run=shown.run;g.rise=shown.rise;
+          if(Number.isFinite(g.run)&&Number.isFinite(g.rise)&&(g.run||g.rise))g.angle=Math.atan2(g.rise,g.run)*180/Math.PI;
+          else return;
+        }else g[k]=typed();
+        results()};
+    });
+    const mode=d.querySelector('.mode');mode.value=rise?'xy':'angle';
+    mode.onchange=()=>{remember();g.mode=mode.value;delete g.run;delete g.rise;segments();results()};
+    const se=d.querySelector('select:not(.mode)');
+    if(se){se.value=g.from;se.onchange=()=>{remember();g.from=+se.value;g.at=state.segs[g.from].L;all()};}
+    const b=d.querySelector('button');b.disabled=n===0;
+    if(n===0)b.title='The first segment cannot be removed';
+    b.onclick=()=>{
+      if(state.segs.some(q=>q!==g&&q.from===n&&state.segs.indexOf(q)>0)){$('err').textContent=`Remove the segments that start on segment ${n+1} first.`;return}
+      remember();state.segs.splice(n,1);
+      state.items=state.items.filter(i=>i.seg!==n);
+      for(const i of state.items)if(i.seg>n)i.seg--;
+      for(const q of state.segs)if(q.from>n)q.from--;
+      all()};
+    $('segs').append(d);
+  });
+}
+function all(){
+  for(const i of state.items)if(i.kind==='dist')i.angle??=90;
+  segments();
+  document.querySelectorAll('[data-tool]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.tool===tool));
+  list();results();
+}
+function add(kind,p){
+  remember();
+  const k=p.seg,len=state.segs[k].L,i={id:state.next++,kind,seg:k,x:snap(k,p.x)};
+  if(kind==='point')Object.assign(i,{P:10,angle:90});
+  if(kind==='moment')i.M=10;
+  if(kind==='dist'){i.x=0;i.x2=len;i.w1=i.w2=5;i.angle=90;}
+  state.items.push(i);sel=i.id;tool=null;all();
+}
+let drag=null;
+// nearest point on the structure to the pointer
+const where=e=>{const b=$('canvas').getBoundingClientRect(),px=e.clientX-b.left,py=e.clientY-b.top;
+  let best,near=Infinity;
+  G.sh.parts.forEach((p,k)=>{const [ax,ay]=screen([p.X,p.Y]);
+    const t=Math.max(0,Math.min(p.L,((px-ax)*p.c-(py-ay)*p.s)/G.k)),[qx,qy]=at(k,t),d=Math.hypot(px-qx,py-qy);
+    if(d<near){near=d;best={seg:k,x:t};}});
+  return best;};
+$('canvas').onpointerdown=e=>{
+  if(tool){add(tool,where(e));return}
+  const g=e.target.closest('[data-id]');
+  if(!g){sel=null;all();return}
+  const i=state.items.find(o=>o.id===+g.dataset.id),p=where(e);
+  remember();sel=i.id;drag={i,dx:p.seg===i.seg?p.x-i.x:0,len:i.x2-i.x};
+  $('canvas').setPointerCapture(e.pointerId);all();
+};
+$('canvas').onpointermove=e=>{
+  if(!drag)return;
+  const i=drag.i,p=where(e);
+  if(i.kind==='dist'){
+    // a distributed load slides along its own segment
+    if(p.seg!==i.seg)return;
+    const x=Math.min(snap(i.seg,p.x-drag.dx),round(state.segs[i.seg].L-drag.len));
+    if(x!==i.x){i.x=x;i.x2=round(x+drag.len);results()}
+  }else{
+    const x=snap(p.seg,p.x-(p.seg===i.seg?drag.dx:0));
+    if(x!==i.x||p.seg!==i.seg){i.seg=p.seg;i.x=x;results()}
+  }
+};
+$('canvas').onpointerup=$('canvas').onpointercancel=()=>{if(drag){drag=null;all()}};
+for(const [title,kinds] of GROUPS){
+  const box=document.createElement('div');box.className='row group';box.setAttribute('role','group');box.setAttribute('aria-label',title);
+  box.innerHTML=`<span>${title}</span>`;
+  for(const k of kinds){
+    const b=document.createElement('button');b.type='button';b.dataset.tool=k;b.textContent='+ '+({fixed:'Fixed',point:'Point',dist:'Distributed'}[k]||TYPES[k][0]);b.title=TYPES[k][0];
+    b.onclick=()=>{tool=tool===k?null:k;all()};box.append(b);
+  }
+  $('tools').append(box);
+}
+$('addseg').onclick=()=>{remember();const n=state.segs.length-1,last=state.segs[n];
+  state.segs.push({L:4,angle:last.angle===-90?0:-90,from:n,at:last.L});all()};
+$('undo').onclick=()=>{let p;const now=JSON.stringify(state);do p=history.pop();while(p===now);if(p){state=JSON.parse(p);sel=null;all()}};
+$('clear').onclick=()=>{remember();state={segs:state.segs,items:[],next:1};sel=null;all()};
+// Designs saved by earlier versions measured x along one continuous chain
+function upgrade(){
+  state.segs??=[{L:state.L,angle:state.angle||0}];
+  if(state.items.every(i=>i.seg!==undefined)&&state.segs.every((q,n)=>!n||q.from!==undefined))return;
+  const starts=[];let total=0;
+  state.segs.forEach((q,n)=>{starts.push(total);total+=q.L;if(n){q.from=n-1;q.at=state.segs[n-1].L;}});
+  for(const i of state.items){
+    let k=starts.length-1;while(k&&i.x<=starts[k])k--;
+    i.seg=k;i.x=round(i.x-starts[k]);
+    if(i.kind==='dist')i.x2=Math.min(state.segs[k].L,round(i.x2-starts[k]));
+  }
+  delete state.L;delete state.angle;
+}
+function start(saved){
+  try{saved=saved&&saved.items?saved:JSON.parse(localStorage.getItem('beam-design'))}catch(e){}
+  if(saved&&Array.isArray(saved.items))state=saved;
+  upgrade();
+  all();
+}
+window.addEventListener('resize',results);
+// scrolling over a focused number box must not change its value
+document.addEventListener('wheel',e=>{if(e.target.type==='number'&&e.target===document.activeElement)e.target.blur()},{passive:true});
+window.claude?.hot?.snapshot?.(()=>state);
+window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data);
+</script>
+</body>
+</html>
